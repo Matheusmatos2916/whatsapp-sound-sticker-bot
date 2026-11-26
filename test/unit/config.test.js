@@ -29,6 +29,7 @@ test('loadConfig provides safe defaults', () => {
     assert.equal(config.maxStickerBytes, MAX_STICKER_BYTES);
     assert.equal(config.saveOutputs, false, 'received videos must not be kept on disk by default');
     assert.equal(config.debug, false);
+    assert.equal(config.groupRequireMention, false);
     assert.equal(config.verifyUpload, false);
     assert.equal(config.sessionDir, path.resolve('/bot', 'whatsapp_session'));
     assert.ok(Object.isFrozen(config));

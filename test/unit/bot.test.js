@@ -53,3 +53,71 @@ test('clipDuration uses the real length capped at the maximum', () => {
     assert.equal(clipDuration(null, 7, 25), 7);
     assert.equal(clipDuration(null, undefined, 25), 25);
 });
+
+const self = { id: '5511999999999:12@s.whatsapp.net', lid: '999@lid' };
+const groupConfig = { ...config, groupRequireMention: true };
+
+function groupVideo({ caption, mentionedJid, fromMe = false }) {
+    return {
+        key: { id: '1', remoteJid: '120363@g.us', participant: '5531888@s.whatsapp.net', fromMe },
+        message: {
+            videoMessage: {
+                caption,
+                seconds: 5,
+                contextInfo: mentionedJid ? { mentionedJid } : {}
+            }
+        }
+    };
+}
+
+test('in a group, a video caption with @mention and !a is a command', () => {
+    const command = parseCommand(groupVideo({
+        caption: '@Bot !A',
+        mentionedJid: ['5511999999999@s.whatsapp.net']
+    }), groupConfig, self);
+    assert.equal(command.kind, 'sticker');
+    assert.equal(command.mediaMessage.key.remoteJid, '120363@g.us');
+});
+
+test('in a group, !a without mentioning the bot is ignored when mention is required', () => {
+    assert.equal(parseCommand(groupVideo({ caption: '!a' }), groupConfig, self), null);
+    assert.equal(parseCommand(groupVideo({
+        caption: '@Other !a',
+        mentionedJid: ['5531888@s.whatsapp.net']
+    }), groupConfig, self), null);
+});
+
+test('in a group, !a without a mention is converted by default', () => {
+    const command = parseCommand(groupVideo({ caption: '  !A  ' }), config, self);
+    assert.equal(command.kind, 'sticker');
+});
+
+test('in a group, the linked account can send !a without tagging itself', () => {
+    const command = parseCommand(groupVideo({ caption: '!a', fromMe: true }), groupConfig, self);
+    assert.equal(command.kind, 'sticker');
+});
+
+test('in a group, a reply that mentions the bot and says !a uses the quoted video', () => {
+    const message = {
+        key: { id: '2', remoteJid: '120363@g.us', participant: '5531888@s.whatsapp.net' },
+        message: {
+            extendedTextMessage: {
+                text: '@Bot !a',
+                contextInfo: {
+                    mentionedJid: ['999@lid'],
+                    stanzaId: 'orig-video',
+                    participant: '5531888@s.whatsapp.net',
+                    quotedMessage: { videoMessage: { seconds: 8 } }
+                }
+            }
+        }
+    };
+    const command = parseCommand(message, groupConfig, self);
+    assert.equal(command.kind, 'sticker');
+    assert.equal(command.video.seconds, 8);
+    assert.equal(command.mediaMessage.key.id, 'orig-video');
+});
+
+test('parseCommand still requires an exact caption in private chats', () => {
+    assert.equal(parseCommand(videoWith('@Bot !a'), config, self), null);
+});

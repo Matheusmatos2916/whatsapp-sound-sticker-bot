@@ -84,10 +84,11 @@ async function syncAudioToAnimation(video, webp, ogg, requestedDuration, config)
  * Main command: video -> sticker with sound, sent as a reply to the request.
  *
  * @param {{ sock: any, config: any }} context
- * @param {any} message Incoming `WAMessage`.
+ * @param {any} message Incoming `WAMessage` (the request; used for the reply).
  * @param {any} videoMessage Its video payload.
+ * @param {any} [mediaMessage] Message that actually holds the video (quoted video in groups).
  */
-async function handleStickerCommand({ sock, config }, message, videoMessage) {
+async function handleStickerCommand({ sock, config }, message, videoMessage, mediaMessage = message) {
     const startedAt = Date.now();
     const chat = message.key.remoteJid;
     const work = createWorkDir(config);
@@ -96,9 +97,9 @@ async function handleStickerCommand({ sock, config }, message, videoMessage) {
     const ogg = path.join(work.dir, 'audio.ogg');
 
     try {
-        const info = await downloadAndProbe(sock, message, video);
+        const info = await downloadAndProbe(sock, mediaMessage, video);
         if (!info.hasAudio) {
-            await sock.sendMessage(chat, { text: 'That video has no audio, so it cannot become a sticker with sound.' },
+            await sock.sendMessage(chat, { text: 'Macho, tu é burro é? Tá querendo fazer figurinha com som de um vídeo que nem áudio tem? Para fazer um sticker com áudio, por favor, mande um vídeo com áudio e digite !a.' },
                 { quoted: message });
             log('OUT', `rejected: video without audio | chat=${chat}`);
             return;
@@ -145,14 +146,15 @@ async function handleStickerCommand({ sock, config }, message, videoMessage) {
  * @param {{ sock: any, config: any }} context
  * @param {any} message
  * @param {any} videoMessage
+ * @param {any} [mediaMessage]
  */
-async function handleTestCommand({ sock, config }, message, videoMessage) {
+async function handleTestCommand({ sock, config }, message, videoMessage, mediaMessage = message) {
     const chat = message.key.remoteJid;
     const work = createWorkDir(config);
     const video = path.join(work.dir, 'input.mp4');
     const webp = path.join(work.dir, 'sticker.webp');
     try {
-        const info = await downloadAndProbe(sock, message, video);
+        const info = await downloadAndProbe(sock, mediaMessage, video);
         if (!info.hasAudio) {
             await sock.sendMessage(chat, { text: 'That video has no audio.' }, { quoted: message });
             return;

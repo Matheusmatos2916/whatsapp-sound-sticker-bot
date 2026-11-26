@@ -81,6 +81,7 @@ function loadConfig(env = process.env, cwd = process.cwd()) {
         maxParallelJobs: parseNumber(env.MAX_PARALLEL_JOBS, 2, { min: 1, max: 16 }),
         maxMessageAgeSeconds: 120,
         replyToMessage: parseFlag(env.REPLY_TO_MESSAGE, true),
+        groupRequireMention: parseFlag(env.GROUP_REQUIRE_MENTION, false),
 
         sessionDir: path.resolve(cwd, env.SESSION_DIR || 'whatsapp_session'),
         pairingNumber: (env.PAIRING_NUMBER || '').replace(/\D/g, ''),

@@ -26,29 +26,191 @@ const { analyzeIncomingSticker } = require('./whatsapp/inspect');
 const SEEN_IDS_LIMIT = 500;
 
 /**
+ * Unwraps ephemeral / view-once envelopes so the inner payload can be read.
+ *
+ * @param {any} content `message.message`
+ */
+function unwrapContent(content) {
+    let current = content;
+    for (let i = 0; i < 4 && current; i++) {
+        const next = current.ephemeralMessage?.message
+            || current.viewOnceMessage?.message
+            || current.viewOnceMessageV2?.message
+            || current.viewOnceMessageV2Extension?.message;
+        if (!next) break;
+        current = next;
+    }
+    return current || null;
+}
+
+/**
  * Returns the video payload of a message, whether it was sent as a regular
  * video or as a document with a caption.
  *
  * @param {any} content `message.message`
  */
 function videoOf(content) {
-    return content.videoMessage || content.documentWithCaptionMessage?.message?.videoMessage || null;
+    const inner = unwrapContent(content);
+    if (!inner) return null;
+    return inner.videoMessage || inner.documentWithCaptionMessage?.message?.videoMessage || null;
+}
+
+/**
+ * User-visible text of a message (caption or body). Mentions stay in the string
+ * as `@...` tokens; WhatsApp also lists the JIDs in `contextInfo.mentionedJid`.
+ *
+ * @param {any} content `message.message`
+ */
+function textOf(content) {
+    const inner = unwrapContent(content);
+    if (!inner) return '';
+    const video = videoOf(inner);
+    return (inner.conversation
+        || inner.extendedTextMessage?.text
+        || video?.caption
+        || inner.imageMessage?.caption
+        || inner.documentWithCaptionMessage?.message?.documentMessage?.caption
+        || '').trim();
+}
+
+/**
+ * @param {any} content
+ */
+function contextInfoOf(content) {
+    const inner = unwrapContent(content);
+    if (!inner) return null;
+    const video = videoOf(inner);
+    return inner.extendedTextMessage?.contextInfo
+        || video?.contextInfo
+        || inner.imageMessage?.contextInfo
+        || inner.documentWithCaptionMessage?.message?.documentMessage?.contextInfo
+        || null;
+}
+
+/**
+ * @param {string | undefined} jid
+ */
+function jidUser(jid) {
+    if (!jid) return '';
+    return String(jid).split('@')[0].split(':')[0];
+}
+
+/**
+ * @param {any} message
+ */
+function isGroupChat(message) {
+    const jid = message?.key?.remoteJid || '';
+    return jid.endsWith('@g.us');
+}
+
+/**
+ * Whether `jid` is the linked WhatsApp account (`sock.user`).
+ *
+ * @param {string} jid
+ * @param {{ id?: string, lid?: string } | null | undefined} self
+ */
+function isSelfJid(jid, self) {
+    if (!self || !jid) return false;
+    const user = jidUser(jid);
+    return [self.id, self.lid].some((own) => own && jidUser(own) === user);
+}
+
+/**
+ * @param {any} message
+ * @param {{ id?: string, lid?: string } | null | undefined} self
+ */
+function isBotMentioned(message, self) {
+    const mentioned = contextInfoOf(message.message)?.mentionedJid || [];
+    return mentioned.some((jid) => isSelfJid(jid, self));
+}
+
+/**
+ * Caption/body without `@mentions`, lowercased, collapsed whitespace.
+ *
+ * @param {string} text
+ */
+function stripMentions(text) {
+    return String(text || '').replace(/@\S+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/**
+ * @param {string} text
+ * @param {{ command: string, testCommand: string, debug: boolean }} config
+ * @returns {'sticker' | 'test' | null}
+ */
+function commandKindFromText(text, config) {
+    const tokens = stripMentions(text).split(' ').filter(Boolean);
+    if (tokens.includes(config.command)) return 'sticker';
+    if (config.debug && tokens.includes(config.testCommand)) return 'test';
+    return null;
+}
+
+/**
+ * Rebuilds a quoted video as a `WAMessage` that `downloadMediaMessage` can fetch.
+ *
+ * @param {any} message
+ * @returns {{ message: any, video: any } | null}
+ */
+function quotedVideoOf(message) {
+    const context = contextInfoOf(message.message);
+    const quoted = unwrapContent(context?.quotedMessage);
+    if (!quoted) return null;
+    const video = videoOf(quoted);
+    if (!video) return null;
+    return {
+        video,
+        message: {
+            key: {
+                remoteJid: message.key.remoteJid,
+                id: context.stanzaId,
+                participant: context.participant,
+                fromMe: false
+            },
+            message: quoted
+        }
+    };
 }
 
 /**
  * Decides whether a message is a bot command. Pure function.
  *
+ * In a private chat the video caption must be the command (`!a`).
+ * In a group the caption or a reply must contain the command. If
+ * `groupRequireMention` is set, the bot must also be @mentioned (the linked
+ * account itself may still send the command without tagging).
+ *
  * @param {any} message Incoming `WAMessage`.
- * @param {{ command: string, testCommand: string, debug: boolean }} config
- * @returns {{ kind: 'sticker' | 'test', video: any } | null}
+ * @param {{ command: string, testCommand: string, debug: boolean, groupRequireMention?: boolean }} config
+ * @param {{ id?: string, lid?: string } | null} [self] `sock.user`, used to detect @mentions.
+ * @returns {{ kind: 'sticker' | 'test', video: any, mediaMessage: any } | null}
  */
-function parseCommand(message, config) {
+function parseCommand(message, config, self = null) {
     if (!message || !message.message) return null;
-    const video = videoOf(message.message);
-    const caption = video?.caption?.trim().toLowerCase();
-    if (!video || !caption) return null;
-    if (caption === config.command) return { kind: 'sticker', video };
-    if (config.debug && caption === config.testCommand) return { kind: 'test', video };
+
+    const ownVideo = videoOf(message.message);
+    const group = isGroupChat(message);
+
+    if (!group) {
+        const caption = (ownVideo?.caption || '').trim().toLowerCase();
+        if (!ownVideo || !caption) return null;
+        if (caption === config.command) return { kind: 'sticker', video: ownVideo, mediaMessage: message };
+        if (config.debug && caption === config.testCommand) {
+            return { kind: 'test', video: ownVideo, mediaMessage: message };
+        }
+        return null;
+    }
+
+    const requireMention = Boolean(config.groupRequireMention);
+    const addressed = !requireMention || message.key?.fromMe || isBotMentioned(message, self);
+    if (!addressed) return null;
+
+    const ownKind = ownVideo ? commandKindFromText(ownVideo.caption || '', config) : null;
+    if (ownVideo && ownKind) return { kind: ownKind, video: ownVideo, mediaMessage: message };
+
+    const quoted = quotedVideoOf(message);
+    const textKind = commandKindFromText(textOf(message.message), config);
+    if (quoted && textKind) return { kind: textKind, video: quoted.video, mediaMessage: quoted.message };
+
     return null;
 }
 
@@ -150,7 +312,7 @@ async function startBot(config) {
                         .catch((error) => log('ERR', `analysing incoming sticker: ${describeError(error)}`));
                 }
 
-                const command = parseCommand(message, config);
+                const command = parseCommand(message, config, sock.user);
                 if (!command || !seen.add(message.key.id)) continue;
 
                 const { video } = command;
@@ -159,7 +321,7 @@ async function startBot(config) {
                     `video=${video.seconds ?? '?'}s ${formatKb(Number(video.fileLength || 0))} ${video.width ?? '?'}x${video.height ?? '?'}`);
 
                 const handler = command.kind === 'test' ? handleTestCommand : handleStickerCommand;
-                queue.run(() => handler({ sock, config }, message, video))
+                queue.run(() => handler({ sock, config }, message, video, command.mediaMessage))
                     .catch((error) => log('ERR', `failed processing ${message.key.id} at step "${error.step || '?'}": ` +
                         `${describeError(error)}\n${error.stack || ''}`));
             }
@@ -169,4 +331,7 @@ async function startBot(config) {
     await connect();
 }
 
-module.exports = { startBot, parseCommand, isFresh, createSeenSet, videoOf };
+module.exports = {
+    startBot, parseCommand, isFresh, createSeenSet, videoOf, unwrapContent,
+    isGroupChat, isBotMentioned, stripMentions
+};
