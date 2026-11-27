@@ -121,4 +121,33 @@ async function sendSoundSticker(sock, chatJid, { webpPath, oggPath, seconds, quo
     return { audio, sticker };
 }
 
-module.exports = { sendSoundSticker, embeddedAudioSize, ownJidFor };
+/**
+ * Uploads a still WebP and sends it as a static sticker.
+ *
+ * @param {any} sock
+ * @param {string} chatJid
+ * @param {{ webpPath: string, quoted?: any }} params
+ */
+async function sendStaticSticker(sock, chatJid, { webpPath, quoted }) {
+    const uploadedSticker = await runStep('upload sticker', () => prepareWAMessageMedia(
+        { sticker: fs.readFileSync(webpPath), isAnimated: false },
+        { upload: sock.waUploadToServer }), { retries: 2 });
+
+    const sticker = uploadedSticker.stickerMessage;
+    sticker.isAnimated = false;
+    sticker.width = STICKER_SIZE;
+    sticker.height = STICKER_SIZE;
+
+    const message = generateWAMessageFromContent(chatJid, { stickerMessage: sticker },
+        { quoted, userJid: ownJidFor(sock, chatJid) });
+
+    const context = message.message.stickerMessage && message.message.stickerMessage.contextInfo;
+    if (context && context.stanzaId) {
+        log('REPLY', `replying to ${context.stanzaId} | participant=${context.participant || '(EMPTY)'}`);
+    }
+
+    await runStep('send message', () => sock.relayMessage(chatJid, message.message, { messageId: message.key.id }));
+    return { sticker };
+}
+
+module.exports = { sendSoundSticker, sendStaticSticker, embeddedAudioSize, ownJidFor };

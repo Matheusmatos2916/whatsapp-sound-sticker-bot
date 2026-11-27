@@ -13,6 +13,8 @@ const path = require('node:path');
 
 /** WhatsApp rejects animated stickers heavier than this. */
 const MAX_STICKER_BYTES = 500 * 1024;
+/** WhatsApp rejects static stickers heavier than this. */
+const MAX_STATIC_STICKER_BYTES = 100 * 1024;
 
 const TRUE_VALUES = new Set(['1', 'true', 'yes', 'on']);
 const FALSE_VALUES = new Set(['0', 'false', 'no', 'off']);
@@ -69,11 +71,13 @@ function loadConfig(env = process.env, cwd = process.cwd()) {
 
     return Object.freeze({
         command: (env.COMMAND || '!a').trim().toLowerCase(),
+        staticCommand: (env.STATIC_COMMAND || '!s').trim().toLowerCase(),
         testCommand: (env.TEST_COMMAND || '!t').trim().toLowerCase(),
 
         maxSeconds: parseNumber(env.MAX_SECONDS, 25, { min: 1, max: 60 }),
         maxFrames: parseNumber(env.MAX_FRAMES, 250, { min: 30, max: 1000 }),
         maxStickerBytes: MAX_STICKER_BYTES,
+        maxStaticStickerBytes: MAX_STATIC_STICKER_BYTES,
 
         audioKbps: parseNumber(env.AUDIO_KBPS, 32, { min: 8, max: 128 }),
         audioLeadMs: parseNumber(env.AUDIO_LEAD_MS, 100, { min: 0, max: 2000 }),
@@ -95,4 +99,6 @@ function loadConfig(env = process.env, cwd = process.cwd()) {
     });
 }
 
-module.exports = { MAX_STICKER_BYTES, loadEnvFile, loadConfig, parseNumber, parseFlag };
+module.exports = {
+    MAX_STICKER_BYTES, MAX_STATIC_STICKER_BYTES, loadEnvFile, loadConfig, parseNumber, parseFlag
+};

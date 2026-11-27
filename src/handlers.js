@@ -13,11 +13,11 @@ const { log, formatKb } = require('./logger');
 const { runStep } = require('./retry');
 const { createWorkDir } = require('./workdir');
 const { probeVideo, describeVideo, inspectAudio } = require('./media/probe');
-const { convertToSticker } = require('./media/sticker');
+const { convertToSticker, convertToStaticSticker } = require('./media/sticker');
 const { extractAudio } = require('./media/audio');
 const { parseWebp } = require('./media/webp');
 const { validateOutputs } = require('./media/validate');
-const { sendSoundSticker } = require('./whatsapp/send');
+const { sendSoundSticker, sendStaticSticker } = require('./whatsapp/send');
 const { verifyUpload } = require('./whatsapp/verify');
 
 /** Audio variants sent by the test command. */
@@ -42,6 +42,31 @@ function clipDuration(probedDuration, declaredSeconds, maxSeconds) {
 }
 
 /**
+ * @param {string | undefined} mimetype
+ * @param {string} fallback
+ */
+function extensionFor(mimetype, fallback) {
+    if (mimetype === 'image/png') return '.png';
+    if (mimetype === 'image/webp') return '.webp';
+    if (mimetype === 'image/jpeg' || mimetype === 'image/jpg') return '.jpg';
+    return fallback;
+}
+
+/**
+ * Downloads the media of `message` into `file`.
+ *
+ * @param {any} sock
+ * @param {any} message
+ * @param {string} file
+ * @param {string} [step]
+ */
+async function downloadTo(sock, message, file, step = 'download video') {
+    const data = await runStep(step, () => downloadMediaMessage(message, 'buffer', {},
+        { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage }), { retries: 3 });
+    fs.writeFileSync(file, /** @type {Buffer} */ (data));
+}
+
+/**
  * Downloads the video of `message` into `file` and probes it.
  *
  * @param {any} sock
@@ -49,9 +74,7 @@ function clipDuration(probedDuration, declaredSeconds, maxSeconds) {
  * @param {string} file
  */
 async function downloadAndProbe(sock, message, file) {
-    const data = await runStep('download video', () => downloadMediaMessage(message, 'buffer', {},
-        { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage }), { retries: 3 });
-    fs.writeFileSync(file, /** @type {Buffer} */ (data));
+    await downloadTo(sock, message, file);
     const info = await runStep('probe video', () => probeVideo(file));
     log('VIDEO', `${describeVideo(info)} | duration=${info.duration ? `${info.duration.toFixed(2)}s` : '?'}`);
     return info;
@@ -139,6 +162,46 @@ async function handleStickerCommand({ sock, config }, message, videoMessage, med
 }
 
 /**
+ * `!s`: photo, or the first frame of a video, becomes a still sticker.
+ *
+ * @param {{ sock: any, config: any }} context
+ * @param {any} message
+ * @param {any} mediaMessage
+ * @param {{ image?: any, video?: any }} source
+ */
+async function handleStaticCommand({ sock, config }, message, mediaMessage, { image, video } = {}) {
+    const startedAt = Date.now();
+    const chat = message.key.remoteJid;
+    const work = createWorkDir(config);
+    const input = path.join(work.dir, `input${image ? extensionFor(image.mimetype, '.jpg') : '.mp4'}`);
+    const webp = path.join(work.dir, 'sticker.webp');
+
+    try {
+        await downloadTo(sock, mediaMessage, input, image ? 'download image' : 'download video');
+        const convertStartedAt = Date.now();
+        const sticker = await runStep('convert static', () => convertToStaticSticker(input, webp, {
+            maxBytes: config.maxStaticStickerBytes
+        }));
+        const convertMs = Date.now() - convertStartedAt;
+
+        const sendStartedAt = Date.now();
+        await sendStaticSticker(sock, chat, {
+            webpPath: webp,
+            quoted: config.replyToMessage ? message : undefined
+        });
+
+        const source = image ? 'image' : `video ${video?.seconds ?? '?'}s`;
+        log('OUT', `static sticker sent | chat=${chat} | ${source} | ` +
+            `webp=${formatKb(sticker.bytes)} q${sticker.quality} (${sticker.encodes} encode(s)` +
+            `${sticker.oversized ? ', OVER 100 KB' : ''}) | ` +
+            `ffmpeg=${convertMs}ms send=${Date.now() - sendStartedAt}ms total=${Date.now() - startedAt}ms` +
+            `${work.persistent ? ` | files in ${path.relative(process.cwd(), work.dir)}` : ''}`);
+    } finally {
+        work.cleanup();
+    }
+}
+
+/**
  * Test command: sends one sticker per entry of {@link TEST_VARIANTS}. All share
  * the same animation; only the audio encoding changes. Useful to find out which
  * encoding a given phone/client plays.
@@ -180,4 +243,6 @@ async function handleTestCommand({ sock, config }, message, videoMessage, mediaM
     }
 }
 
-module.exports = { TEST_VARIANTS, clipDuration, handleStickerCommand, handleTestCommand };
+module.exports = {
+    TEST_VARIANTS, clipDuration, handleStickerCommand, handleStaticCommand, handleTestCommand
+};

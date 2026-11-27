@@ -25,6 +25,7 @@ test('parseFlag understands common boolean spellings', () => {
 test('loadConfig provides safe defaults', () => {
     const config = loadConfig({}, '/bot');
     assert.equal(config.command, '!a');
+    assert.equal(config.staticCommand, '!s');
     assert.equal(config.maxSeconds, 25);
     assert.equal(config.maxStickerBytes, MAX_STICKER_BYTES);
     assert.equal(config.saveOutputs, false, 'received videos must not be kept on disk by default');

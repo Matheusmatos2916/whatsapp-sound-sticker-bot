@@ -73,6 +73,51 @@ function stickerFilter(fps) {
         `format=rgba,pad=${STICKER_SIZE}:${STICKER_SIZE}:(ow-iw)/2:(oh-ih)/2:color=0x00000000`;
 }
 
+/** Fit one picture inside 512x512, keeping the aspect ratio, on a transparent canvas. */
+function staticStickerFilter() {
+    return `scale=${STICKER_SIZE}:${STICKER_SIZE}:force_original_aspect_ratio=decrease,` +
+        `format=rgba,pad=${STICKER_SIZE}:${STICKER_SIZE}:(ow-iw)/2:(oh-ih)/2:color=0x00000000`;
+}
+
+/** libwebp quality levels for a still sticker, best first. WhatsApp's cap is 100 KB. */
+const STATIC_QUALITY_LADDER = Object.freeze([80, 65, 50, 40, 30, 20, 12, 6]);
+
+/**
+ * Encodes the first frame of `input` as a still WebP.
+ *
+ * @param {string} input
+ * @param {string} output
+ * @param {number} quality
+ * @returns {Promise<number>} Output size in bytes.
+ */
+async function encodeStaticWebp(input, output, quality) {
+    await runFfmpeg([
+        '-i', input, '-frames:v', '1', '-an',
+        '-c:v', 'libwebp', '-lossless', '0', '-q:v', String(quality),
+        '-compression_level', String(COMPRESSION_LEVEL),
+        '-vf', staticStickerFilter(), output
+    ]);
+    return fs.statSync(output).size;
+}
+
+/**
+ * Converts an image, or the first frame of a video, into a static WhatsApp sticker.
+ *
+ * @param {string} input
+ * @param {string} output
+ * @param {{ maxBytes: number }} limits
+ * @returns {Promise<{ quality: number, bytes: number, encodes: number, oversized: boolean }>}
+ */
+async function convertToStaticSticker(input, output, { maxBytes }) {
+    let last = { quality: STATIC_QUALITY_LADDER[0], bytes: Infinity, encodes: 0, oversized: true };
+    for (const quality of STATIC_QUALITY_LADDER) {
+        const bytes = await encodeStaticWebp(input, output, quality);
+        last = { quality, bytes, encodes: last.encodes + 1, oversized: bytes > maxBytes };
+        if (bytes <= maxBytes) return last;
+    }
+    return last;
+}
+
 /**
  * Encodes `input` (first `duration` seconds) as an animated, looping WebP.
  *
@@ -322,6 +367,6 @@ async function convertToSticker(input, output, duration, { maxBytes, maxFrames }
 
 module.exports = {
     STICKER_SIZE, FPS_LADDER, QUALITY_LADDER, QUALITY_FLOORS, COMPRESSION_LEVEL,
-    stickerFilter, encodeWebp, sampleWindows, mapWithConcurrency,
+    stickerFilter, encodeWebp, encodeStaticWebp, convertToStaticSticker, sampleWindows, mapWithConcurrency,
     measureBytesPerFrame, planEncoding, lighterSetting, higherQualityThatFits, convertToSticker
 };

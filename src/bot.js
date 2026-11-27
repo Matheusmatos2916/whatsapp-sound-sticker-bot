@@ -19,7 +19,7 @@ const {
 const { log, formatKb } = require('./logger');
 const { describeError } = require('./retry');
 const { createQueue } = require('./queue');
-const { handleStickerCommand, handleTestCommand } = require('./handlers');
+const { handleStickerCommand, handleStaticCommand, handleTestCommand } = require('./handlers');
 const { analyzeIncomingSticker } = require('./whatsapp/inspect');
 
 /** How many processed message ids are remembered to ignore duplicates. */
@@ -53,6 +53,18 @@ function videoOf(content) {
     const inner = unwrapContent(content);
     if (!inner) return null;
     return inner.videoMessage || inner.documentWithCaptionMessage?.message?.videoMessage || null;
+}
+
+/**
+ * Returns the image payload of a message, whether it was sent as a regular
+ * image or as a document with a caption.
+ *
+ * @param {any} content `message.message`
+ */
+function imageOf(content) {
+    const inner = unwrapContent(content);
+    if (!inner) return null;
+    return inner.imageMessage || inner.documentWithCaptionMessage?.message?.imageMessage || null;
 }
 
 /**
@@ -135,13 +147,17 @@ function stripMentions(text) {
 
 /**
  * @param {string} text
- * @param {{ command: string, testCommand: string, debug: boolean }} config
- * @returns {'sticker' | 'test' | null}
+ * @param {{ command: string, staticCommand?: string, testCommand: string, debug: boolean }} config
+ * @returns {'sticker' | 'static' | 'test' | null}
  */
 function commandKindFromText(text, config) {
     const tokens = stripMentions(text).split(' ').filter(Boolean);
-    if (tokens.includes(config.command)) return 'sticker';
-    if (config.debug && tokens.includes(config.testCommand)) return 'test';
+    const staticCommand = (config.staticCommand || '!s').trim().toLowerCase();
+    for (const token of tokens) {
+        if (token === config.command) return 'sticker';
+        if (token === staticCommand && staticCommand !== config.command) return 'static';
+        if (config.debug && token === config.testCommand) return 'test';
+    }
     return null;
 }
 
@@ -151,14 +167,22 @@ function commandKindFromText(text, config) {
  * @param {any} message
  * @returns {{ message: any, video: any } | null}
  */
-function quotedVideoOf(message) {
+/**
+ * Rebuilds a quoted image or video as a `WAMessage` that `downloadMediaMessage` can fetch.
+ *
+ * @param {any} message
+ * @returns {{ message: any, video: any, image: any } | null}
+ */
+function quotedMediaOf(message) {
     const context = contextInfoOf(message.message);
     const quoted = unwrapContent(context?.quotedMessage);
     if (!quoted) return null;
     const video = videoOf(quoted);
-    if (!video) return null;
+    const image = imageOf(quoted);
+    if (!video && !image) return null;
     return {
         video,
+        image,
         message: {
             key: {
                 remoteJid: message.key.remoteJid,
@@ -174,28 +198,45 @@ function quotedVideoOf(message) {
 /**
  * Decides whether a message is a bot command. Pure function.
  *
- * In a private chat the video caption must be the command (`!a`).
+ * In a private chat the caption must be exactly the command (`!a` on a video,
+ * `!s` on a photo or a video). A reply whose text is exactly `!s` also works.
  * In a group the caption or a reply must contain the command. If
  * `groupRequireMention` is set, the bot must also be @mentioned (the linked
  * account itself may still send the command without tagging).
  *
  * @param {any} message Incoming `WAMessage`.
- * @param {{ command: string, testCommand: string, debug: boolean, groupRequireMention?: boolean }} config
+ * @param {{ command: string, staticCommand?: string, testCommand: string, debug: boolean, groupRequireMention?: boolean }} config
  * @param {{ id?: string, lid?: string } | null} [self] `sock.user`, used to detect @mentions.
- * @returns {{ kind: 'sticker' | 'test', video: any, mediaMessage: any } | null}
+ * @returns {{ kind: 'sticker' | 'static' | 'test', video: any, image?: any, mediaMessage: any } | null}
  */
 function parseCommand(message, config, self = null) {
     if (!message || !message.message) return null;
 
+    const staticCommand = (config.staticCommand || '!s').trim().toLowerCase();
     const ownVideo = videoOf(message.message);
+    const ownImage = imageOf(message.message);
     const group = isGroupChat(message);
 
     if (!group) {
-        const caption = (ownVideo?.caption || '').trim().toLowerCase();
-        if (!ownVideo || !caption) return null;
-        if (caption === config.command) return { kind: 'sticker', video: ownVideo, mediaMessage: message };
-        if (config.debug && caption === config.testCommand) {
+        const videoCaption = (ownVideo?.caption || '').trim().toLowerCase();
+        if (ownVideo && videoCaption === config.command) {
+            return { kind: 'sticker', video: ownVideo, mediaMessage: message };
+        }
+        if (ownVideo && config.debug && videoCaption === config.testCommand) {
             return { kind: 'test', video: ownVideo, mediaMessage: message };
+        }
+        if (staticCommand !== config.command) {
+            if (ownVideo && videoCaption === staticCommand) {
+                return { kind: 'static', video: ownVideo, mediaMessage: message };
+            }
+            const imageCaption = (ownImage?.caption || '').trim().toLowerCase();
+            if (ownImage && imageCaption === staticCommand) {
+                return { kind: 'static', image: ownImage, mediaMessage: message };
+            }
+            const quoted = quotedMediaOf(message);
+            if (quoted && textOf(message.message).trim().toLowerCase() === staticCommand) {
+                return { kind: 'static', video: quoted.video, image: quoted.image, mediaMessage: quoted.message };
+            }
         }
         return null;
     }
@@ -205,11 +246,18 @@ function parseCommand(message, config, self = null) {
     if (!addressed) return null;
 
     const ownKind = ownVideo ? commandKindFromText(ownVideo.caption || '', config) : null;
+    if (ownVideo && ownKind === 'static') return { kind: 'static', video: ownVideo, mediaMessage: message };
     if (ownVideo && ownKind) return { kind: ownKind, video: ownVideo, mediaMessage: message };
 
-    const quoted = quotedVideoOf(message);
+    const imageKind = ownImage ? commandKindFromText(ownImage.caption || '', config) : null;
+    if (ownImage && imageKind === 'static') return { kind: 'static', image: ownImage, mediaMessage: message };
+
+    const quoted = quotedMediaOf(message);
     const textKind = commandKindFromText(textOf(message.message), config);
-    if (quoted && textKind) return { kind: textKind, video: quoted.video, mediaMessage: quoted.message };
+    if (quoted && textKind === 'static') {
+        return { kind: 'static', video: quoted.video, image: quoted.image, mediaMessage: quoted.message };
+    }
+    if (quoted && quoted.video && textKind) return { kind: textKind, video: quoted.video, mediaMessage: quoted.message };
 
     return null;
 }
@@ -294,7 +342,8 @@ async function startBot(config) {
                 log('CONNECTION', 'reconnecting...');
                 connect().catch((error) => log('ERR', `reconnection failed: ${describeError(error)}`));
             } else if (connection === 'open') {
-                log('CONNECTION', `linked. Send a video with the caption ${config.command} to get a sticker with sound.`);
+                log('CONNECTION', `linked. Caption ${config.command} on a video makes a sound sticker. ` +
+                    `Caption ${config.staticCommand} on a photo or video makes a static sticker.`);
                 log('CONFIG', `max ${config.maxSeconds}s | max frames ${config.maxFrames} | audio ${config.audioKbps} kbps | ` +
                     `audio lead ${config.audioLeadMs}ms | reply ${config.replyToMessage ? 'yes' : 'no'} | ` +
                     `save files ${config.saveOutputs ? `yes (${config.outputsDir})` : 'no'} | debug ${config.debug ? 'yes' : 'no'}`);
@@ -315,13 +364,20 @@ async function startBot(config) {
                 const command = parseCommand(message, config, sock.user);
                 if (!command || !seen.add(message.key.id)) continue;
 
-                const { video } = command;
+                const media = command.video || command.image || {};
                 const sender = message.key.fromMe ? 'me' : (message.key.participant || message.key.remoteJid);
+                const mediaLabel = command.video
+                    ? `video=${command.video.seconds ?? '?'}s`
+                    : 'image';
                 log('IN', `${command.kind} command | chat=${message.key.remoteJid} | from=${sender} | ` +
-                    `video=${video.seconds ?? '?'}s ${formatKb(Number(video.fileLength || 0))} ${video.width ?? '?'}x${video.height ?? '?'}`);
+                    `${mediaLabel} ${formatKb(Number(media.fileLength || 0))} ${media.width ?? '?'}x${media.height ?? '?'}`);
 
-                const handler = command.kind === 'test' ? handleTestCommand : handleStickerCommand;
-                queue.run(() => handler({ sock, config }, message, video, command.mediaMessage))
+                const job = command.kind === 'test'
+                    ? () => handleTestCommand({ sock, config }, message, command.video, command.mediaMessage)
+                    : command.kind === 'static'
+                        ? () => handleStaticCommand({ sock, config }, message, command.mediaMessage, command)
+                        : () => handleStickerCommand({ sock, config }, message, command.video, command.mediaMessage);
+                queue.run(job)
                     .catch((error) => log('ERR', `failed processing ${message.key.id} at step "${error.step || '?'}": ` +
                         `${describeError(error)}\n${error.stack || ''}`));
             }
@@ -332,6 +388,6 @@ async function startBot(config) {
 }
 
 module.exports = {
-    startBot, parseCommand, isFresh, createSeenSet, videoOf, unwrapContent,
+    startBot, parseCommand, isFresh, createSeenSet, videoOf, imageOf, unwrapContent,
     isGroupChat, isBotMentioned, stripMentions
 };

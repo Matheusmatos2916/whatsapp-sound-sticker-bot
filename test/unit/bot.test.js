@@ -121,3 +121,59 @@ test('in a group, a reply that mentions the bot and says !a uses the quoted vide
 test('parseCommand still requires an exact caption in private chats', () => {
     assert.equal(parseCommand(videoWith('@Bot !a'), config, self), null);
 });
+
+const staticConfig = { ...config, staticCommand: '!s' };
+
+test('!s on a photo or a video is a static sticker in a private chat', () => {
+    const photo = { key: { id: '1' }, message: { imageMessage: { caption: ' !S ', mimetype: 'image/jpeg' } } };
+    assert.equal(parseCommand(photo, staticConfig).kind, 'static');
+    assert.equal(parseCommand(photo, staticConfig).image.mimetype, 'image/jpeg');
+    assert.equal(parseCommand(videoWith('!s'), staticConfig).kind, 'static');
+    assert.equal(parseCommand(videoWith('!a'), staticConfig).kind, 'sticker');
+    assert.equal(parseCommand(photo, staticConfig).video, undefined);
+});
+
+test('a private reply that says exactly !s uses the quoted photo', () => {
+    const message = {
+        key: { id: '2', remoteJid: '5511888@s.whatsapp.net' },
+        message: {
+            extendedTextMessage: {
+                text: '!s',
+                contextInfo: {
+                    stanzaId: 'orig-photo',
+                    participant: '5511888@s.whatsapp.net',
+                    quotedMessage: { imageMessage: { mimetype: 'image/jpeg', width: 800, height: 600 } }
+                }
+            }
+        }
+    };
+    const command = parseCommand(message, staticConfig);
+    assert.equal(command.kind, 'static');
+    assert.equal(command.mediaMessage.key.id, 'orig-photo');
+    assert.equal(command.image.width, 800);
+});
+
+test('in a group, !s on a photo or as a reply makes a static sticker', () => {
+    const photo = {
+        key: { id: '1', remoteJid: '120363@g.us', participant: '5531888@s.whatsapp.net' },
+        message: { imageMessage: { caption: 'faz !s aí' } }
+    };
+    assert.equal(parseCommand(photo, staticConfig).kind, 'static');
+
+    const reply = {
+        key: { id: '2', remoteJid: '120363@g.us', participant: '5531888@s.whatsapp.net' },
+        message: {
+            extendedTextMessage: {
+                text: '!s',
+                contextInfo: {
+                    stanzaId: 'orig-photo',
+                    participant: '5531888@s.whatsapp.net',
+                    quotedMessage: { imageMessage: { width: 100 } }
+                }
+            }
+        }
+    };
+    const command = parseCommand(reply, staticConfig);
+    assert.equal(command.kind, 'static');
+    assert.equal(command.mediaMessage.key.id, 'orig-photo');
+});
