@@ -17,11 +17,13 @@ const { log, formatKb } = require('../logger');
 const { runStep } = require('../retry');
 const { parseWebp } = require('../media/webp');
 const { parseRawFields, findBytesField, findVarint, describeRawFields } = require('../protobuf');
-const { STICKER_AUDIO_FIELD } = require('../sticker-audio-patch');
+const {
+    STICKER_AUDIO_FIELD, MESSAGE_AUDIO_STICKER_FIELD, FUTURE_PROOF_MESSAGE_FIELD
+} = require('../sticker-audio-patch');
 
 /** Field numbers inside `Message`, `StickerMessage`, `VideoMessage` and `AudioMessage`. */
 const FIELDS = Object.freeze({
-    MESSAGE_VIDEO: 9, MESSAGE_STICKER: 26,
+    MESSAGE_VIDEO: 9, MESSAGE_STICKER: 26, MESSAGE_AUDIO_STICKER: MESSAGE_AUDIO_STICKER_FIELD,
     STICKER_SHA256: 2, VIDEO_CAPTION: 7,
     AUDIO_LENGTH: 4, AUDIO_SECONDS: 5, AUDIO_PTT: 6
 });
@@ -53,6 +55,32 @@ function readStickerAudio(rawSticker) {
 }
 
 /**
+ * Sticker payloads in a raw `Message`: a normal sticker (field 26) or a sound
+ * sticker wrapped as field 134 → 1 → field 26. Baileys drops field 134, so the
+ * debug hook has to read it from the wire bytes.
+ *
+ * @param {Buffer} buffer
+ * @returns {Buffer[]}
+ */
+function stickerPayloads(buffer) {
+    /** @type {Buffer[]} */
+    const stickers = [];
+    for (const field of parseRawFields(buffer)) {
+        if (field.type !== 'bytes') continue;
+        const payload = /** @type {Buffer} */ (field.payload);
+        if (field.field === FIELDS.MESSAGE_STICKER) {
+            stickers.push(payload);
+        } else if (field.field === FIELDS.MESSAGE_AUDIO_STICKER) {
+            const inner = findBytesField(parseRawFields(payload), FUTURE_PROOF_MESSAGE_FIELD);
+            if (!inner) continue;
+            const sticker = findBytesField(parseRawFields(/** @type {Buffer} */ (inner.payload)), FIELDS.MESSAGE_STICKER);
+            if (sticker) stickers.push(/** @type {Buffer} */ (sticker.payload));
+        }
+    }
+    return stickers;
+}
+
+/**
  * Wraps `proto.Message.decode` to dump incoming stickers and command videos.
  * The hook never throws: any inspection error is swallowed.
  *
@@ -65,18 +93,17 @@ function installDecodeInspector(proto, command) {
         try {
             if (reader instanceof Uint8Array) {
                 const buffer = Buffer.from(reader.buffer, reader.byteOffset, reader.byteLength);
+                for (const sticker of stickerPayloads(buffer)) {
+                    console.log(`[RAW-IN] incoming sticker:\n${describeRawFields(sticker)}`);
+                    const found = readStickerAudio(sticker);
+                    if (found) incomingAudio.set(found.key, found.audio);
+                }
                 for (const field of parseRawFields(buffer)) {
-                    if (field.type !== 'bytes') continue;
+                    if (field.type !== 'bytes' || field.field !== FIELDS.MESSAGE_VIDEO) continue;
                     const payload = /** @type {Buffer} */ (field.payload);
-                    if (field.field === FIELDS.MESSAGE_STICKER) {
-                        console.log(`[RAW-IN] incoming sticker:\n${describeRawFields(payload)}`);
-                        const found = readStickerAudio(payload);
-                        if (found) incomingAudio.set(found.key, found.audio);
-                    } else if (field.field === FIELDS.MESSAGE_VIDEO) {
-                        const caption = findBytesField(parseRawFields(payload), FIELDS.VIDEO_CAPTION);
-                        if (caption && /** @type {Buffer} */ (caption.payload).toString('utf8').trim().toLowerCase() === command) {
-                            console.log(`[RAW-IN] incoming ${command} video:\n${describeRawFields(payload)}`);
-                        }
+                    const caption = findBytesField(parseRawFields(payload), FIELDS.VIDEO_CAPTION);
+                    if (caption && /** @type {Buffer} */ (caption.payload).toString('utf8').trim().toLowerCase() === command) {
+                        console.log(`[RAW-IN] incoming ${command} video:\n${describeRawFields(payload)}`);
                     }
                 }
             }
@@ -114,4 +141,4 @@ async function analyzeIncomingSticker(sock, message, sticker) {
         `LARGEST SEEN: audio=${largestSeen.audioSeconds}s animation=${largestSeen.animationSeconds.toFixed(1)}s`);
 }
 
-module.exports = { installDecodeInspector, analyzeIncomingSticker, readStickerAudio };
+module.exports = { installDecodeInspector, analyzeIncomingSticker, readStickerAudio, stickerPayloads };
