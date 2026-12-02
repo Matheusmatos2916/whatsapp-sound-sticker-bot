@@ -80,7 +80,7 @@ function loadConfig(env = process.env, cwd = process.cwd()) {
         maxStaticStickerBytes: MAX_STATIC_STICKER_BYTES,
 
         audioKbps: parseNumber(env.AUDIO_KBPS, 32, { min: 8, max: 128 }),
-        audioLeadMs: parseNumber(env.AUDIO_LEAD_MS, 100, { min: 0, max: 2000 }),
+        audioLeadMs: parseNumber(env.AUDIO_LEAD_MS, 0, { min: 0, max: 2000 }),
 
         maxParallelJobs: parseNumber(env.MAX_PARALLEL_JOBS, 2, { min: 1, max: 16 }),
         maxMessageAgeSeconds: 120,

@@ -10,6 +10,7 @@
     "start": "node index.js",
     "test": "node --test --test-reporter=spec \"test/**/*.test.js\"",
     "test:unit": "node --test --test-reporter=spec \"test/unit/*.test.js\"",
+    "benchmark": "node scripts/benchmark.js",
     "bundle": "node scripts/bundle.js",
     "build:exe": "node scripts/bundle.js && node scripts/build-sea.js"
   },

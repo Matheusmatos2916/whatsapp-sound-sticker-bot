@@ -12,6 +12,7 @@ const { runFfprobeJson, runFfmpegVerbose } = require('./ffmpeg');
  * @property {boolean} hasAudio
  * @property {any} audio First audio stream as reported by FFprobe, or null.
  * @property {any} video First video stream as reported by FFprobe, or null.
+ * @property {number | null} sourceFps Average source frame rate.
  * @property {number} audioStreamCount
  */
 
@@ -23,15 +24,24 @@ const { runFfprobeJson, runFfmpegVerbose } = require('./ffmpeg');
  */
 async function probeVideo(file) {
     const info = await runFfprobeJson(['-show_entries',
-        'format=duration:stream=codec_type,codec_name,channels,channel_layout,sample_rate,start_time,width,height', file]);
+        'format=duration:stream=codec_type,codec_name,channels,channel_layout,sample_rate,start_time,width,height,avg_frame_rate,r_frame_rate,time_base,start_pts,duration_ts,nb_frames', file]);
     const duration = parseFloat(info.format && info.format.duration);
     const streams = info.streams || [];
     const audioStreams = streams.filter((s) => s.codec_type === 'audio');
+    const video = streams.find((s) => s.codec_type === 'video') || null;
+    let sourceFps = null;
+    if (video && video.avg_frame_rate) {
+        const [numerator, denominator] = String(video.avg_frame_rate).split('/').map(Number);
+        if (denominator > 0 && Number.isFinite(numerator / denominator)) {
+            sourceFps = numerator / denominator;
+        }
+    }
     return {
         duration: Number.isFinite(duration) && duration > 0 ? duration : null,
         hasAudio: audioStreams.length > 0,
         audio: audioStreams[0] || null,
-        video: streams.find((s) => s.codec_type === 'video') || null,
+        video,
+        sourceFps,
         audioStreamCount: audioStreams.length
     };
 }
@@ -42,12 +52,14 @@ async function probeVideo(file) {
  * @param {VideoInfo} info
  * @returns {string}
  */
-function describeVideo({ audio, video, audioStreamCount }) {
+function describeVideo({ audio, video, sourceFps, audioStreamCount }) {
     const audioText = audio
         ? `audio=${audio.codec_name} ${audio.channels}ch${audio.channel_layout ? `(${audio.channel_layout})` : ''} ` +
           `${audio.sample_rate}Hz start=${audio.start_time}s${audioStreamCount > 1 ? ` [${audioStreamCount} audio tracks]` : ''}`
         : 'no audio';
-    const videoText = video ? `video=${video.codec_name} ${video.width}x${video.height} start=${video.start_time}s` : 'no video';
+    const videoText = video
+        ? `video=${video.codec_name} ${video.width}x${video.height} start=${video.start_time}s fps=${sourceFps ? sourceFps.toFixed(3) : '?'}`
+        : 'no video';
     return `${audioText} | ${videoText}`;
 }
 

@@ -32,14 +32,16 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const { runFfmpeg } = require('./ffmpeg');
+const { probeVideo } = require('./probe');
 const { parseWebp } = require('./webp');
 
 const STICKER_SIZE = 512;
 const SHORT_CLIP_SECONDS = 6;
-const DIRECT_ENCODE = Object.freeze({ fps: 15, quality: 50 });
+const DIRECT_MAX_FPS = 24;
+const DIRECT_QUALITY = 50;
 
 /** Frame rates considered for long clips, best first. */
-const FPS_LADDER = Object.freeze([15, 12, 10, 8, 6, 5]);
+const FPS_LADDER = Object.freeze([24, 20, 15, 12, 10, 8, 6, 5]);
 /** libwebp quality levels (0-100) sampled for long clips, best first. */
 const QUALITY_LADDER = Object.freeze([75, 60, 45, 30, 20, 12, 6, 2]);
 /**
@@ -69,7 +71,7 @@ const SAMPLE = Object.freeze({ windows: 3, windowSeconds: 1, fps: 10 });
  * @returns {string}
  */
 function stickerFilter(fps) {
-    return `fps=${fps},scale=${STICKER_SIZE}:${STICKER_SIZE}:force_original_aspect_ratio=decrease,` +
+    return `setpts=PTS-STARTPTS,fps=${fps},scale=${STICKER_SIZE}:${STICKER_SIZE}:force_original_aspect_ratio=decrease,` +
         `format=rgba,pad=${STICKER_SIZE}:${STICKER_SIZE}:(ow-iw)/2:(oh-ih)/2:color=0x00000000`;
 }
 
@@ -340,10 +342,22 @@ async function tryHigherQuality(input, output, duration, current, bytesPerFrame,
 async function convertToSticker(input, output, duration, { maxBytes, maxFrames }) {
     let encodes = 0;
 
-    if (duration <= SHORT_CLIP_SECONDS && DIRECT_ENCODE.fps * duration <= maxFrames) {
+    let sourceFps = null;
+    try {
+        const info = await probeVideo(input);
+        sourceFps = info.sourceFps;
+    } catch {
+        sourceFps = null;
+    }
+    const directFps = sourceFps
+        ? FPS_LADDER.find((fps) => fps <= sourceFps) || 5
+        : 15;
+    const directSetting = { fps: Math.min(directFps, DIRECT_MAX_FPS), quality: DIRECT_QUALITY };
+
+    if (duration <= SHORT_CLIP_SECONDS && directSetting.fps * duration <= maxFrames) {
         encodes++;
-        const bytes = await encodeWebp(input, output, { ...DIRECT_ENCODE, duration });
-        if (bytes <= maxBytes) return { ...DIRECT_ENCODE, bytes, encodes, strategy: 'direct', oversized: false };
+        const bytes = await encodeWebp(input, output, { ...directSetting, duration });
+        if (bytes <= maxBytes) return { ...directSetting, bytes, encodes, strategy: 'direct', oversized: false };
     }
 
     const bytesPerFrame = await measureBytesPerFrame(input, output, duration);

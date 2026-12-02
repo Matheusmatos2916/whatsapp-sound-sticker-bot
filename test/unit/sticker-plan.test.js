@@ -13,7 +13,7 @@ const budget = 0.9 * 500 * 1024;
 
 test('light content keeps the full frame rate and a high quality', () => {
     const plan = planEncoding({ duration: 20, bytesPerFrame: costTable(1500), budgetBytes: budget, maxFrames: 1000 });
-    assert.equal(plan.fps, 15);
+    assert.equal(plan.fps, 20);
     assert.equal(plan.quality, 75);
     assert.equal(plan.fitsBudget, true);
     assert.ok(plan.predictedBytes <= budget);
@@ -95,7 +95,7 @@ test('mapWithConcurrency preserves order and respects the limit', async () => {
 
 test('stickerFilter fits the video in a transparent 512x512 canvas', () => {
     const filter = stickerFilter(12);
-    assert.match(filter, /^fps=12,/);
+    assert.match(filter, /^setpts=PTS-STARTPTS,fps=12,/);
     assert.match(filter, /scale=512:512:force_original_aspect_ratio=decrease/);
     assert.match(filter, /pad=512:512:\(ow-iw\)\/2:\(oh-ih\)\/2:color=0x00000000/);
 });

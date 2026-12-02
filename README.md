@@ -277,7 +277,7 @@ Settings are environment variables. The easiest way is a `.env` file next to the
 | `MAX_SECONDS` | `25` | Longest sticker in seconds (1–60). |
 | `MAX_FRAMES` | `250` | Maximum frames per sticker. Fewer frames = less stutter on old phones. |
 | `AUDIO_KBPS` | `32` | Opus bitrate of the sticker audio. |
-| `AUDIO_LEAD_MS` | `100` | Milliseconds skipped at the start of the audio to compensate WhatsApp's playback delay. Raise if the sound is late, lower/`0` if it is early. |
+| `AUDIO_LEAD_MS` | `0` | Experimental lead/skip applied at the start of the audio. Keep at `0` until a reference flash/impact test identifies a real offset. |
 | `MAX_PARALLEL_JOBS` | `2` | Videos converted at the same time. |
 | `REPLY_TO_MESSAGE` | `1` | Send the sticker as a reply to the request. |
 | `SESSION_DIR` | `whatsapp_session` | Folder holding the WhatsApp credentials. |
@@ -325,7 +325,7 @@ The current encoder (`src/media/sticker.js`):
    levels in parallel, measuring the **cost of one frame** at each quality. Since frames are independent,
    the size of the full sticker is predictable: it grows linearly with the number of frames.
 3. Chooses the **highest frame rate that keeps quality ≥ 30** within the budget (then ≥ 12), capped by
-   `MAX_FRAMES`. If not even that fits, it keeps 5 fps and the best quality that fits: sharp frames look
+   `MAX_FRAMES`, now considering 24 and 20 fps candidates. If not even that fits, it keeps 5 fps and the best quality that fits: sharp frames look
    better than a few extra blurry ones. Simple or mostly static videos keep up to 15 fps even when long.
 4. Encodes the whole clip at effort level 4. If the result left room, it tries one quality step higher
    and keeps it if it still fits under 500 KB.
